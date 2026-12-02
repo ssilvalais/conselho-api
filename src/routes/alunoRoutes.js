@@ -1,21 +1,9 @@
 const express = require("express");
 const router = express.Router();
 
-const {
-  preCadastrar,
-  ativar,
-  listar,
-  listarPorTurma,
-  buscarPorId,
-  atualizar,
-  remover,
-} = require("../controllers/alunoController");
+const { preCadastrar, ativar, listar, listarPorTurma, buscarPorId, atualizar, remover, listarMinhasDisciplinas, obterMeuDesempenho, solicitarConselho, cancelarConselho } = require("../controllers/alunoController");
 
-const {
-  autenticar,
-  somenteCoordenador,
-  somenteProfessor,
-} = require("../middlewares/auth");
+const { autenticar, somenteCoordenador, somenteProfessor, somenteAluno, } = require("../middlewares/auth");
 
 // POST /api/alunos/pre-cadastro
 router.post("/pre-cadastro", autenticar, somenteCoordenador, preCadastrar);
@@ -30,6 +18,12 @@ router.get("/", autenticar, somenteCoordenador, listar);
 // super importante!!
 router.get("/turma/:turmaId", autenticar, somenteProfessor, listarPorTurma);
 
+router.get("/minhas-disciplinas", autenticar, somenteAluno, listarMinhasDisciplinas,);
+
+router.get("/minhas-disciplinas/:disciplinaId/desempenho", autenticar, somenteAluno, obterMeuDesempenho,);
+
+router.delete("/minhas-disciplinas/:disciplinaId/solicitar-conselho",autenticar,somenteAluno,cancelarConselho,);
+
 // GET /api/alunos/:id
 router.get("/:id", autenticar, buscarPorId);
 
@@ -38,5 +32,7 @@ router.put("/:id", autenticar, somenteCoordenador, atualizar);
 
 // DELETE /api/alunos/:id
 router.delete("/:id", autenticar, somenteCoordenador, remover);
+
+router.post("/minhas-disciplinas/:disciplinaId/solicitar-conselho",autenticar,somenteAluno,solicitarConselho,);
 
 module.exports = router;

@@ -275,5 +275,493 @@ async function listarPorTurma(req, res) {
   }
 }
 
+// GET /api/alunos/minhas-disciplinas
+// Lista disciplinas da turma do aluno autenticado, com resumo de frequência e notas.
+async function listarMinhasDisciplinas(req, res) {
+  try {
+    const [alunos] = await pool.execute(
+      `SELECT id, turma_id, nome_completo, matricula
+       FROM alunos
+       WHERE id = ?
+       LIMIT 1`,
+      [req.usuario.id],
+    );
 
-module.exports = { preCadastrar, ativar, listar, listarPorTurma, buscarPorId, atualizar, remover };
+    if (alunos.length === 0 || !alunos[0].turma_id) {
+      return res.status(404).json({
+        erro: "Não foi possível encontrar sua turma.",
+      });
+    }
+
+    const aluno = alunos[0];
+    const turmaId = Number(aluno.turma_id);
+
+    const [linhas] = await pool.execute(
+      `SELECT
+         d.id AS disciplina_id,
+         d.nome AS disciplina,
+         t.ano AS turma_ano,
+         t.letra AS turma_letra,
+         COALESCE(freq.total_aulas, 0) AS total_aulas,
+         COALESCE(freq.faltas, 0) AS faltas,
+         COALESCE(notas.soma_notas, 0) AS soma_notas,
+         COALESCE(notas.soma_maximos, 0) AS soma_maximos,
+         COALESCE(notas.notas_lancadas, 0) AS notas_lancadas,
+         COALESCE(notas.total_avaliacoes, 0) AS total_avaliacoes
+       FROM (
+         SELECT DISTINCT disciplina_id
+         FROM vinculos
+         WHERE turma_id = ?
+       ) materias
+       JOIN disciplinas d
+         ON d.id = materias.disciplina_id
+       JOIN turmas t
+         ON t.id = ?
+       LEFT JOIN (
+         SELECT
+           c.disciplina_id,
+           COALESCE(SUM(c.quantidade_aulas), 0) AS total_aulas,
+           COALESCE(SUM(
+             COALESCE(
+               ca.faltas,
+               CASE WHEN ca.presente = 0 THEN 1 ELSE 0 END,
+               0
+             )
+           ), 0) AS faltas
+         FROM chamadas c
+         LEFT JOIN chamada_alunos ca
+           ON ca.chamada_id = c.id
+          AND ca.aluno_id = ?
+         WHERE c.turma_id = ?
+         GROUP BY c.disciplina_id
+       ) freq
+         ON freq.disciplina_id = d.id
+       LEFT JOIN (
+         SELECT
+           av.disciplina_id,
+           COALESCE(SUM(
+             CASE WHEN n.nota IS NOT NULL THEN n.nota ELSE 0 END
+           ), 0) AS soma_notas,
+           COALESCE(SUM(
+             CASE
+               WHEN n.nota IS NOT NULL THEN av.valor_maximo
+               ELSE 0
+             END
+           ), 0) AS soma_maximos,
+           COUNT(DISTINCT CASE
+             WHEN n.nota IS NOT NULL THEN av.id
+           END) AS notas_lancadas,
+           COUNT(DISTINCT av.id) AS total_avaliacoes
+         FROM avaliacoes av
+         LEFT JOIN notas n
+           ON n.avaliacao_id = av.id
+          AND n.aluno_id = ?
+         WHERE av.turma_id = ?
+         GROUP BY av.disciplina_id
+       ) notas
+         ON notas.disciplina_id = d.id
+       ORDER BY d.nome`,
+      [turmaId, turmaId, aluno.id, turmaId, aluno.id, turmaId],
+    );
+
+    const [solicitacoes] = await pool.execute(
+      "SELECT disciplina_id, status FROM solicitacoes_conselho WHERE aluno_id = ?",
+      [aluno.id],
+    );
+    const statusConselho = new Map(
+      solicitacoes.map((s) => [Number(s.disciplina_id), s.status]),
+    );
+
+    const [fechadas] = await pool.execute(
+      "SELECT disciplina_id FROM fechamentos_disciplina WHERE turma_id = ?",
+      [turmaId],
+    );
+    const disciplinasFechadas = new Set(fechadas.map((f) => Number(f.disciplina_id)));
+
+    const disciplinas = linhas.map((linha) => {
+      const totalAulas = Number(linha.total_aulas);
+      const faltas = Number(linha.faltas);
+      const presencas = Math.max(0, totalAulas - faltas);
+
+      const percentual =
+        totalAulas === 0
+          ? null
+          : Number(((presencas / totalAulas) * 100).toFixed(2));
+
+      const somaNotas = Number(linha.soma_notas);
+      const somaMaximos = Number(linha.soma_maximos);
+
+      const media =
+        somaMaximos === 0
+          ? null
+          : Number(((somaNotas / somaMaximos) * 10).toFixed(2));
+
+      let situacaoFrequencia = "SEM_REGISTROS";
+
+      if (percentual !== null) {
+        situacaoFrequencia =
+          percentual >= 75 ? "DENTRO_DO_MINIMO" : "ABAIXO_DO_MINIMO";
+      }
+
+      const fechada = disciplinasFechadas.has(Number(linha.disciplina_id));
+
+      return {
+        disciplina_id: Number(linha.disciplina_id),
+        disciplina: linha.disciplina,
+        turma_ano: Number(linha.turma_ano),
+        turma_letra: linha.turma_letra,
+        media,
+        notas_lancadas: Number(linha.notas_lancadas),
+        total_avaliacoes: Number(linha.total_avaliacoes),
+        total_aulas: totalAulas,
+        presencas,
+        faltas,
+        percentual,
+        situacao_frequencia: situacaoFrequencia,
+        periodo_fechado: fechada,
+        reprovado_frequencia: fechada && percentual !== null && percentual < 75,
+        reprovado_nota:
+          fechada &&
+          Number(linha.total_avaliacoes) > 0 &&
+          Number(linha.notas_lancadas) === Number(linha.total_avaliacoes) &&
+          media !== null &&
+          media < 6,
+        conselho_status: statusConselho.get(Number(linha.disciplina_id)) || null,
+      };
+    });
+
+    return res.json({ aluno, disciplinas });
+  } catch (erro) {
+    console.error(erro);
+    return res.status(500).json({
+      erro: "Erro ao carregar suas disciplinas.",
+    });
+  }
+}
+
+// GET /api/alunos/minhas-disciplinas/:disciplinaId/desempenho
+// Retorna somente o desempenho do aluno autenticado.
+async function obterMeuDesempenho(req, res) {
+  const disciplinaId = Number(req.params.disciplinaId);
+
+  if (!Number.isInteger(disciplinaId) || disciplinaId <= 0) {
+    return res.status(400).json({ erro: "Disciplina inválida." });
+  }
+
+  try {
+    const [alunos] = await pool.execute(
+      `SELECT id, turma_id, nome_completo, matricula
+       FROM alunos
+       WHERE id = ?
+       LIMIT 1`,
+      [req.usuario.id],
+    );
+
+    if (alunos.length === 0 || !alunos[0].turma_id) {
+      return res.status(404).json({ erro: "Aluno ou turma não encontrados." });
+    }
+
+    const aluno = alunos[0];
+    const turmaId = Number(aluno.turma_id);
+
+    const [disciplinas] = await pool.execute(
+      `SELECT d.id, d.nome, t.ano, t.letra
+       FROM disciplinas d
+       JOIN vinculos v
+         ON v.disciplina_id = d.id
+        AND v.turma_id = ?
+       JOIN turmas t
+         ON t.id = v.turma_id
+       WHERE d.id = ?
+       LIMIT 1`,
+      [turmaId, disciplinaId],
+    );
+
+    if (disciplinas.length === 0) {
+      return res.status(404).json({
+        erro: "Esta disciplina não está vinculada à sua turma.",
+      });
+    }
+
+    const [avaliacoes] = await pool.execute(
+      `SELECT
+         av.id AS avaliacao_id,
+         av.bimestre,
+         av.titulo,
+         av.tipo,
+         DATE_FORMAT(av.data_avaliacao, '%Y-%m-%d') AS data_avaliacao,
+         av.valor_maximo,
+         n.nota
+       FROM avaliacoes av
+       LEFT JOIN notas n
+         ON n.avaliacao_id = av.id
+        AND n.aluno_id = ?
+       WHERE av.turma_id = ?
+         AND av.disciplina_id = ?
+       ORDER BY av.bimestre, av.data_avaliacao, av.id`,
+      [aluno.id, turmaId, disciplinaId],
+    );
+
+    const mapaBimestres = new Map();
+
+    for (const linha of avaliacoes) {
+      const numero = Number(linha.bimestre) || 0;
+
+      if (!mapaBimestres.has(numero)) {
+        mapaBimestres.set(numero, []);
+      }
+
+      mapaBimestres.get(numero).push({
+        avaliacao_id: Number(linha.avaliacao_id),
+        titulo: linha.titulo,
+        tipo: linha.tipo,
+        data_avaliacao: linha.data_avaliacao,
+        valor_maximo: Number(linha.valor_maximo),
+        nota: linha.nota == null ? null : Number(linha.nota),
+      });
+    }
+
+    const bimestres = [...mapaBimestres.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([numero, lista]) => {
+        const comNota = lista.filter((item) => item.nota !== null);
+        const somaNotas = comNota.reduce((total, item) => total + item.nota, 0);
+        const somaMaximos = comNota.reduce(
+          (total, item) => total + item.valor_maximo,
+          0,
+        );
+
+        return {
+          bimestre: numero,
+          media:
+            somaMaximos > 0
+              ? Number(((somaNotas / somaMaximos) * 10).toFixed(2))
+              : null,
+          avaliacoes: lista,
+        };
+      });
+
+    const [frequencias] = await pool.execute(
+      `SELECT
+         COALESCE(SUM(c.quantidade_aulas), 0) AS total_aulas,
+         COALESCE(SUM(
+           COALESCE(
+             ca.faltas,
+             CASE WHEN ca.presente = 0 THEN 1 ELSE 0 END,
+             0
+           )
+         ), 0) AS faltas
+       FROM chamadas c
+       LEFT JOIN chamada_alunos ca
+         ON ca.chamada_id = c.id
+        AND ca.aluno_id = ?
+       WHERE c.turma_id = ?
+         AND c.disciplina_id = ?`,
+      [aluno.id, turmaId, disciplinaId],
+    );
+
+    const totalAulas = Number(frequencias[0].total_aulas);
+    const faltas = Number(frequencias[0].faltas);
+    const presencas = Math.max(0, totalAulas - faltas);
+
+    const percentual =
+      totalAulas === 0
+        ? null
+        : Number(((presencas / totalAulas) * 100).toFixed(2));
+
+    let situacao = "SEM_REGISTROS";
+
+    if (percentual !== null) {
+      situacao = percentual >= 75 ? "DENTRO_DO_MINIMO" : "ABAIXO_DO_MINIMO";
+    }
+
+    return res.json({
+      aluno: {
+        id: Number(aluno.id),
+        nome_completo: aluno.nome_completo,
+        matricula: aluno.matricula,
+      },
+      disciplina: {
+        disciplina_id: Number(disciplinas[0].id),
+        nome: disciplinas[0].nome,
+        turma_ano: Number(disciplinas[0].ano),
+        turma_letra: disciplinas[0].letra,
+      },
+      bimestres,
+      frequencia: {
+        total_aulas: totalAulas,
+        presencas,
+        faltas,
+        percentual,
+        situacao,
+      },
+    });
+  } catch (erro) {
+    console.error(erro);
+    return res.status(500).json({
+      erro: "Erro ao carregar seu desempenho.",
+    });
+  }
+}
+
+// POST /api/alunos/minhas-disciplinas/:disciplinaId/solicitar-conselho
+async function solicitarConselho(req, res) {
+  const disciplinaId = Number(req.params.disciplinaId);
+
+  if (!Number.isInteger(disciplinaId) || disciplinaId <= 0) {
+    return res.status(400).json({ erro: "Disciplina inválida." });
+  }
+
+  try {
+    const [alunos] = await pool.execute(
+      "SELECT id, turma_id FROM alunos WHERE id = ? LIMIT 1",
+      [req.usuario.id],
+    );
+    const aluno = alunos[0];
+
+    if (!aluno || !aluno.turma_id) {
+      return res.status(404).json({ erro: "Aluno ou turma não encontrados." });
+    }
+
+    const [vinculos] = await pool.execute(
+      "SELECT id FROM vinculos WHERE turma_id = ? AND disciplina_id = ? LIMIT 1",
+      [aluno.turma_id, disciplinaId],
+    );
+
+    if (vinculos.length === 0) {
+      return res.status(404).json({ erro: "Disciplina não encontrada na sua turma." });
+    }
+
+    const [fechamento] = await pool.execute(
+      "SELECT id FROM fechamentos_disciplina WHERE turma_id = ? AND disciplina_id = ? LIMIT 1",
+      [aluno.turma_id, disciplinaId],
+    );
+
+    if (fechamento.length === 0) {
+      return res.status(403).json({
+        erro: "O professor ainda não fechou esta disciplina.",
+      });
+    }
+
+    const [freq] = await pool.execute(
+      `SELECT
+         COALESCE(SUM(c.quantidade_aulas), 0) AS total_aulas,
+         COALESCE(SUM(COALESCE(ca.faltas, CASE WHEN ca.presente = 0 THEN 1 ELSE 0 END, 0)), 0) AS faltas
+       FROM chamadas c
+       LEFT JOIN chamada_alunos ca ON ca.chamada_id = c.id AND ca.aluno_id = ?
+       WHERE c.turma_id = ? AND c.disciplina_id = ?`,
+      [aluno.id, aluno.turma_id, disciplinaId],
+    );
+
+    const totalAulas = Number(freq[0].total_aulas);
+    const faltas = Number(freq[0].faltas);
+    const reprovadoFrequencia =
+      totalAulas > 0 && ((totalAulas - faltas) / totalAulas) * 100 < 75;
+
+    const [notas] = await pool.execute(
+      `SELECT
+         COUNT(DISTINCT av.id) AS total_avaliacoes,
+         COUNT(n.nota) AS notas_lancadas,
+         COALESCE(SUM(n.nota), 0) AS soma_notas,
+         COALESCE(SUM(CASE WHEN n.nota IS NOT NULL THEN av.valor_maximo ELSE 0 END), 0) AS soma_maximos
+       FROM avaliacoes av
+       LEFT JOIN notas n ON n.avaliacao_id = av.id AND n.aluno_id = ?
+       WHERE av.turma_id = ? AND av.disciplina_id = ?`,
+      [aluno.id, aluno.turma_id, disciplinaId],
+    );
+
+    const totalAv = Number(notas[0].total_avaliacoes);
+    const lancadas = Number(notas[0].notas_lancadas);
+    const somaMaximos = Number(notas[0].soma_maximos);
+    const media =
+      somaMaximos > 0 ? (Number(notas[0].soma_notas) / somaMaximos) * 10 : null;
+    const reprovadoNota =
+      totalAv > 0 && lancadas === totalAv && media !== null && media < 6;
+
+    if (!reprovadoFrequencia && !reprovadoNota) {
+      return res.status(400).json({
+        erro: "Você não está em situação de reprovação nesta disciplina.",
+      });
+    }
+
+    const motivo =
+      reprovadoFrequencia && reprovadoNota
+        ? "AMBOS"
+        : reprovadoFrequencia
+          ? "FREQUENCIA"
+          : "NOTA";
+
+    await pool.execute(
+      "INSERT INTO solicitacoes_conselho (aluno_id, disciplina_id, motivo) VALUES (?, ?, ?)",
+      [aluno.id, disciplinaId, motivo],
+    );
+
+    return res.status(201).json({ mensagem: "Conselho de classe solicitado.", motivo });
+  } catch (erro) {
+    if (erro.code === "ER_DUP_ENTRY") {
+      return res.status(409).json({
+        erro: "Você já solicitou conselho para esta disciplina.",
+      });
+    }
+    console.error(erro);
+    return res.status(500).json({ erro: "Erro ao solicitar o conselho." });
+  }
+}
+
+// DELETE /api/alunos/minhas-disciplinas/:disciplinaId/solicitar-conselho
+async function cancelarConselho(req, res) {
+  const disciplinaId = Number(req.params.disciplinaId);
+
+  if (!Number.isInteger(disciplinaId) || disciplinaId <= 0) {
+    return res.status(400).json({ erro: "Disciplina inválida." });
+  }
+
+  try {
+    const [resultado] = await pool.execute(
+      `DELETE FROM solicitacoes_conselho
+       WHERE aluno_id = ? AND disciplina_id = ? AND status = 'PENDENTE'`,
+      [req.usuario.id, disciplinaId],
+    );
+
+    if (resultado.affectedRows === 0) {
+      return res.status(409).json({
+        erro: "Não há pedido pendente para cancelar.",
+      });
+    }
+
+    return res.json({ mensagem: "Pedido de conselho cancelado." });
+  } catch (erro) {
+    console.error(erro);
+    return res.status(500).json({ erro: "Erro ao cancelar o pedido." });
+  }
+}
+
+// DELETE /api/alunos/minhas-disciplinas/:disciplinaId/solicitar-conselho
+async function cancelarConselho(req, res) {
+  const disciplinaId = Number(req.params.disciplinaId);
+
+  if (!Number.isInteger(disciplinaId) || disciplinaId <= 0) {
+    return res.status(400).json({ erro: "Disciplina inválida." });
+  }
+
+  try {
+    const [resultado] = await pool.execute(
+      `DELETE FROM solicitacoes_conselho
+       WHERE aluno_id = ? AND disciplina_id = ? AND status = 'PENDENTE'`,
+      [req.usuario.id, disciplinaId],
+    );
+
+    if (resultado.affectedRows === 0) {
+      return res.status(409).json({
+        erro: "Não há pedido pendente para cancelar.",
+      });
+    }
+
+    return res.json({ mensagem: "Pedido de conselho cancelado." });
+  } catch (erro) {
+    console.error(erro);
+    return res.status(500).json({ erro: "Erro ao cancelar o pedido." });
+  }
+}
+
+module.exports = { preCadastrar, ativar, listar, listarPorTurma, buscarPorId, atualizar, remover, listarMinhasDisciplinas, obterMeuDesempenho, solicitarConselho, cancelarConselho };

@@ -255,6 +255,12 @@ async function registrarChamada(req, res) {
       });
     }
 
+    if (await disciplinaEstaFechada(conexao, turmaId, disciplinaId)) {
+      await conexao.rollback();
+      transacaoIniciada = false;
+      return res.status(403).json({ erro: MSG_FECHADA });
+    }
+
     const quantidadeAulas = Number(vinculos[0].aulas_por_dia);
 
     if (registros.some((registro) => registro.faltas > quantidadeAulas)) {
@@ -481,7 +487,7 @@ async function editarChamada(req, res) {
     transacaoIniciada = true;
 
     const [chamadas] = await conexao.execute(
-      `SELECT id, quantidade_aulas
+      `SELECT id, quantidade_aulas, turma_id, disciplina_id
        FROM chamadas
        WHERE id = ? AND professor_id = ?
        FOR UPDATE`,
@@ -492,6 +498,12 @@ async function editarChamada(req, res) {
       await conexao.rollback();
       transacaoIniciada = false;
       return res.status(404).json({ erro: "Chamada não encontrada." });
+    }
+
+    if (await disciplinaEstaFechada(conexao, chamadas[0].turma_id, chamadas[0].disciplina_id)) {
+      await conexao.rollback();
+      transacaoIniciada = false;
+      return res.status(403).json({ erro: MSG_FECHADA });
     }
 
     const maximoFaltas = Number(chamadas[0].quantidade_aulas) || 1;
@@ -910,6 +922,12 @@ async function criarAvaliacao(req, res) {
       });
     }
 
+    if (await disciplinaEstaFechada(conexao, turmaId, disciplinaId)) {
+      await conexao.rollback();
+      transacaoIniciada = false;
+      return res.status(403).json({ erro: MSG_FECHADA });
+    }
+
     const [alunos] = await conexao.execute(
       "SELECT id FROM alunos WHERE turma_id = ? ORDER BY id",
       [turmaId]
@@ -1147,7 +1165,7 @@ async function salvarNotasAvaliacao(req, res) {
     transacaoIniciada = true;
 
     const [avaliacoes] = await conexao.execute(
-      `SELECT id, valor_maximo
+      `SELECT id, valor_maximo, turma_id, disciplina_id
        FROM avaliacoes
        WHERE id = ? AND professor_id = ?
        FOR UPDATE`,
@@ -1158,6 +1176,12 @@ async function salvarNotasAvaliacao(req, res) {
       await conexao.rollback();
       transacaoIniciada = false;
       return res.status(404).json({ erro: 'Avaliação não encontrada.' });
+    }
+
+    if (await disciplinaEstaFechada(conexao, avaliacoes[0].turma_id, avaliacoes[0].disciplina_id)) {
+      await conexao.rollback();
+      transacaoIniciada = false;
+      return res.status(403).json({ erro: MSG_FECHADA });
     }
 
     const valorMaximo = Number(avaliacoes[0].valor_maximo);
@@ -1285,6 +1309,12 @@ async function editarAvaliacao(req, res) {
       return res.status(404).json({ erro: "Avaliação não encontrada." });
     }
 
+    if (await disciplinaEstaFechada(conexao, avaliacao.turma_id, avaliacao.disciplina_id)) {
+      await conexao.rollback();
+      transacaoIniciada = false;
+      return res.status(403).json({ erro: MSG_FECHADA });
+    }
+
     const avaliacao = avaliacoes[0];
 
     const [vinculos] = await conexao.execute(
@@ -1360,7 +1390,30 @@ async function excluirAvaliacao(req, res) {
   }
 
   try {
+
+    if (dadosAv.length === 0) {
+      return res.status(404).json({ erro: "Avaliação não encontrada." });
+    }
+
+    if (await disciplinaEstaFechada(pool, dadosAv[0].turma_id, dadosAv[0].disciplina_id)) {
+      return res.status(403).json({ erro: MSG_FECHADA });
+    }
+
+    const [dadosAv] = await pool.execute(
+      "SELECT turma_id, disciplina_id FROM avaliacoes WHERE id = ? AND professor_id = ?",
+      [avaliacaoId, req.usuario.id],
+    );
+
+    if (dadosAv.length === 0) {
+      return res.status(404).json({ erro: "Avaliação não encontrada." });
+    }
+
+    if (await disciplinaEstaFechada(pool, dadosAv[0].turma_id, dadosAv[0].disciplina_id)) {
+      return res.status(403).json({ erro: MSG_FECHADA });
+    }
+
     const [resultado] = await pool.execute(
+
       `DELETE FROM avaliacoes
        WHERE id = ? AND professor_id = ?`,
       [avaliacaoId, req.usuario.id],
@@ -1532,4 +1585,166 @@ async function obterDesempenhoAluno(req, res) {
   }
 }
 
-module.exports = { cadastrar, cadastrarPeloCoordenador, listar, remover, listarVinculosProfessor, registrarChamada, listarChamadas, obterChamada, editarChamada, listarFrequenciaTurma, criarAvaliacao, listarAvaliacoes, obterAvaliacao, salvarNotasAvaliacao, excluirAvaliacao, obterPerfilProfessor, editarAvaliacao, atualizarAulasPorDia, obterDesempenhoAluno, listarDesempenhoTurma, };
+async function professorTemVinculo(professorId, turmaId, disciplinaId) {
+  const [v] = await pool.execute(
+    "SELECT id FROM vinculos WHERE professor_id = ? AND turma_id = ? AND disciplina_id = ?",
+    [professorId, turmaId, disciplinaId],
+  );
+  return v.length > 0;
+}
+
+async function disciplinaEstaFechada(executor, turmaId, disciplinaId) {
+  const [linhas] = await executor.execute(
+    "SELECT id FROM fechamentos_disciplina WHERE turma_id = ? AND disciplina_id = ? LIMIT 1",
+    [turmaId, disciplinaId],
+  );
+  return linhas.length > 0;
+}
+
+const MSG_FECHADA =
+  "Esta disciplina está fechada. Reabra para alterar chamadas, avaliações ou notas.";
+
+// GET /api/professores/fechamento?turma_id=...&disciplina_id=...
+async function obterFechamento(req, res) {
+  const turmaId = Number(req.query.turma_id);
+  const disciplinaId = Number(req.query.disciplina_id);
+
+  if (!Number.isInteger(turmaId) || turmaId <= 0 || !Number.isInteger(disciplinaId) || disciplinaId <= 0) {
+    return res.status(400).json({ erro: "Turma ou disciplina inválida." });
+  }
+
+  try {
+    if (!(await professorTemVinculo(req.usuario.id, turmaId, disciplinaId))) {
+      return res.status(403).json({ erro: "Você não tem vínculo com esta turma e disciplina." });
+    }
+
+    const [linhas] = await pool.execute(
+      "SELECT fechado_em FROM fechamentos_disciplina WHERE turma_id = ? AND disciplina_id = ?",
+      [turmaId, disciplinaId],
+    );
+
+    return res.json({ fechado: linhas.length > 0, fechado_em: linhas[0]?.fechado_em || null });
+  } catch (erro) {
+    console.error(erro);
+    return res.status(500).json({ erro: "Erro ao consultar o fechamento." });
+  }
+}
+
+// POST /api/professores/fechamento  { turma_id, disciplina_id }
+async function fecharDisciplina(req, res) {
+  const turmaId = Number(req.body?.turma_id);
+  const disciplinaId = Number(req.body?.disciplina_id);
+
+  if (!Number.isInteger(turmaId) || turmaId <= 0 || !Number.isInteger(disciplinaId) || disciplinaId <= 0) {
+    return res.status(400).json({ erro: "Turma ou disciplina inválida." });
+  }
+
+  try {
+    if (!(await professorTemVinculo(req.usuario.id, turmaId, disciplinaId))) {
+      return res.status(403).json({ erro: "Você não tem vínculo com esta turma e disciplina." });
+    }
+    // Verifica se há pelo menos uma avaliação em cada bimestre (1 a 4)
+    const [bimestres] = await pool.execute(
+      `SELECT COUNT(DISTINCT bimestre) AS bimestres_completos
+       FROM avaliacoes
+       WHERE turma_id = ? AND disciplina_id = ? AND professor_id = ?
+         AND bimestre IN (1,2,3,4)`,
+      [turmaId, disciplinaId, req.usuario.id]
+    );
+
+    if (Number(bimestres[0].bimestres_completos) < 4) {
+      return res.status(400).json({
+        erro: "É necessário ter pelo menos uma avaliação em cada bimestre (1 a 4) antes de fechar a disciplina.",
+      });
+    }
+
+    await pool.execute(
+      "INSERT IGNORE INTO fechamentos_disciplina (turma_id, disciplina_id, professor_id) VALUES (?, ?, ?)",
+      [turmaId, disciplinaId, req.usuario.id],
+    );
+
+    return res.status(201).json({ mensagem: "Disciplina fechada.", fechado: true });
+  } catch (erro) {
+    console.error(erro);
+    return res.status(500).json({ erro: "Erro ao fechar a disciplina." });
+  }
+}
+
+// DELETE /api/professores/fechamento?turma_id=...&disciplina_id=...  (reabrir)
+async function reabrirDisciplina(req, res) {
+  const turmaId = Number(req.query.turma_id);
+  const disciplinaId = Number(req.query.disciplina_id);
+
+  if (!Number.isInteger(turmaId) || turmaId <= 0 || !Number.isInteger(disciplinaId) || disciplinaId <= 0) {
+    return res.status(400).json({ erro: "Turma ou disciplina inválida." });
+  }
+
+  try {
+    if (!(await professorTemVinculo(req.usuario.id, turmaId, disciplinaId))) {
+      return res.status(403).json({ erro: "Você não tem vínculo com esta turma e disciplina." });
+    }
+
+    const [pedidos] = await pool.execute(
+      `SELECT sc.id
+       FROM solicitacoes_conselho sc
+       JOIN alunos a ON a.id = sc.aluno_id
+       WHERE a.turma_id = ? AND sc.disciplina_id = ?
+       LIMIT 1`,
+      [turmaId, disciplinaId],
+    );
+
+    if (pedidos.length > 0) {
+      return res.status(409).json({
+        erro: "Já existem pedidos de conselho para esta disciplina. Não é possível reabrir.",
+      });
+    }
+
+    await pool.execute(
+      "DELETE FROM fechamentos_disciplina WHERE turma_id = ? AND disciplina_id = ?",
+      [turmaId, disciplinaId],
+    );
+
+    return res.json({ mensagem: "Disciplina reaberta.", fechado: false });
+  } catch (erro) {
+    console.error(erro);
+    return res.status(500).json({ erro: "Erro ao reabrir a disciplina." });
+  }
+}
+
+// GET /api/professores/fechamento/pendencias?turma_id=...&disciplina_id=...
+async function obterPendenciasFechamento(req, res) {
+  const turmaId = Number(req.query.turma_id);
+  const disciplinaId = Number(req.query.disciplina_id);
+
+  if (!Number.isInteger(turmaId) || turmaId <= 0 || !Number.isInteger(disciplinaId) || disciplinaId <= 0) {
+    return res.status(400).json({ erro: "Turma ou disciplina inválida." });
+  }
+
+  try {
+    if (!(await professorTemVinculo(req.usuario.id, turmaId, disciplinaId))) {
+      return res.status(403).json({ erro: "Você não tem vínculo com esta turma e disciplina." });
+    }
+
+    const [linhas] = await pool.execute(
+      `SELECT
+         COUNT(DISTINCT av.id) AS total_avaliacoes,
+         COUNT(DISTINCT CASE WHEN n.nota IS NULL THEN av.id END) AS avaliacoes_pendentes,
+         COALESCE(SUM(n.nota IS NULL), 0) AS notas_pendentes
+       FROM avaliacoes av
+       LEFT JOIN notas n ON n.avaliacao_id = av.id
+       WHERE av.turma_id = ? AND av.disciplina_id = ? AND av.professor_id = ?`,
+      [turmaId, disciplinaId, req.usuario.id],
+    );
+
+    return res.json({
+      total_avaliacoes: Number(linhas[0].total_avaliacoes),
+      avaliacoes_pendentes: Number(linhas[0].avaliacoes_pendentes),
+      notas_pendentes: Number(linhas[0].notas_pendentes),
+    });
+  } catch (erro) {
+    console.error(erro);
+    return res.status(500).json({ erro: "Erro ao consultar pendências." });
+  }
+}
+
+module.exports = { cadastrar, cadastrarPeloCoordenador, listar, remover, listarVinculosProfessor, registrarChamada, listarChamadas, obterChamada, editarChamada, listarFrequenciaTurma, criarAvaliacao, listarAvaliacoes, obterAvaliacao, salvarNotasAvaliacao, excluirAvaliacao, obterPerfilProfessor, editarAvaliacao, atualizarAulasPorDia, obterDesempenhoAluno, listarDesempenhoTurma, obterFechamento, fecharDisciplina, reabrirDisciplina, disciplinaEstaFechada, professorTemVinculo, obterPendenciasFechamento, obterPendenciasFechamento };

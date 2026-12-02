@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const {cadastrar,cadastrarPeloCoordenador,listar,remover, listarVinculosProfessor, registrarChamada,listarChamadas, obterChamada, editarChamada, listarFrequenciaTurma, criarAvaliacao, listarAvaliacoes,obterAvaliacao, salvarNotasAvaliacao, excluirAvaliacao, obterPerfilProfessor, editarAvaliacao, atualizarAulasPorDia, obterDesempenhoAluno, listarDesempenhoTurma } = require('../controllers/professorController');
+const {cadastrar,cadastrarPeloCoordenador,listar,remover, listarVinculosProfessor, registrarChamada,listarChamadas, obterChamada, editarChamada, listarFrequenciaTurma, criarAvaliacao, listarAvaliacoes,obterAvaliacao, salvarNotasAvaliacao, excluirAvaliacao, obterPerfilProfessor, editarAvaliacao, atualizarAulasPorDia, obterDesempenhoAluno, listarDesempenhoTurma, obterFechamento, fecharDisciplina, reabrirDisciplina,disciplinaEstaFechada, obterPendenciasFechamento } = require('../controllers/professorController');
 const { autenticar, somenteCoordenador, somenteProfessor } = require('../middlewares/auth');
 
 // POST /api/professores/cadastro  → aberto (auto-registro com chave)
@@ -57,5 +57,13 @@ router.get('/perfil', autenticar, somenteProfessor, obterPerfilProfessor);
 router.put('/avaliacoes/:id', autenticar, somenteProfessor, editarAvaliacao);
 
 router.get('/alunos/:id/desempenho', autenticar, somenteProfessor, obterDesempenhoAluno);
+
+router.get("/fechamento", autenticar, somenteProfessor, obterFechamento);
+
+router.post("/fechamento", autenticar, somenteProfessor, fecharDisciplina);
+
+router.delete("/fechamento", autenticar, somenteProfessor, reabrirDisciplina);
+
+router.get("/fechamento/pendencias", autenticar, somenteProfessor, obterPendenciasFechamento);
 
 module.exports = router;

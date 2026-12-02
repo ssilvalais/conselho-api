@@ -38,5 +38,14 @@ function somenteProfessor(req, res, next) {
 
   next();
 }
+function somenteAluno(req, res, next) {
+  if (req.usuario?.perfil !== "aluno") {
+    return res.status(403).json({
+      erro: "Apenas alunos podem acessar esta informação.",
+    });
+  }
 
-module.exports = { autenticar, somenteCoordenador, somenteProfessor };
+  next();
+}
+
+module.exports = { autenticar, somenteCoordenador, somenteProfessor, somenteAluno };
