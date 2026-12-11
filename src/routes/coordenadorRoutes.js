@@ -4,7 +4,7 @@ const path = require('path');
 
 const router = express.Router();
 
-const {cadastrar,listar,buscarPerfil,atualizarPerfil,listarConselhos,obterConselho,decidirConselho,reabrirDisciplina,listarFechamentos,excluirFechamento} = require('../controllers/coordenadorController');
+const {cadastrar,listar,buscarPerfil,atualizarPerfil,listarConselhos,obterConselho,decidirConselho,reabrirDisciplina,listarFechamentos,excluirFechamento, obterPeriodoConselho, alterarPeriodoConselho,} = require('../controllers/coordenadorController');
 
 const {
   autenticar,
@@ -130,5 +130,9 @@ router.post('/fechamentos/reabrir', autenticar, somenteCoordenador, reabrirDisci
 router.get('/fechamentos', autenticar, somenteCoordenador, listarFechamentos);
 
 router.delete('/fechamentos/:id', autenticar, somenteCoordenador, excluirFechamento);
+
+router.get("/periodo-conselho",autenticar,somenteCoordenador,obterPeriodoConselho,);
+
+router.put("/periodo-conselho",autenticar, somenteCoordenador,alterarPeriodoConselho,);
 
 module.exports = router;

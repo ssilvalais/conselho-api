@@ -218,7 +218,7 @@ async function obterConselho(req, res) {
 
   try {
     const [pedidos] = await pool.query(
-      `SELECT sc.id, sc.motivo, sc.status, sc.disciplina_id,
+      `SELECT sc.id, sc.motivo, sc.status, sc.disciplina_id, sc.justificativa,
               a.nome_completo AS aluno, a.matricula, a.turma_id,
               CONCAT(t.ano, 'º ', t.letra) AS turma,
               d.nome AS disciplina
@@ -245,12 +245,8 @@ async function obterConselho(req, res) {
       [id, pedido.turma_id]
     );
 
-    const [fech] = await pool.query(
-      'SELECT id FROM fechamentos_disciplina WHERE turma_id = ? AND disciplina_id = ? LIMIT 1',
-      [pedido.turma_id, pedido.disciplina_id]
-    );
 
-    return res.json({ ...pedido, professores, disciplina_fechada: fech.length > 0 });
+    return res.json({ ...pedido, professores });
   } catch (erro) {
     console.error(erro);
     return res.status(500).json({ erro: 'Erro ao buscar o pedido.' });
@@ -400,15 +396,75 @@ async function excluirFechamento(req, res) {
   }
 }
 
-module.exports = {
-  cadastrar,
-  listar,
-  buscarPerfil,
-  atualizarPerfil,
-  listarConselhos,
-  obterConselho,
-  decidirConselho,
-  reabrirDisciplina,
-  listarFechamentos,
-  excluirFechamento
-};
+async function obterPeriodoConselho(req, res) {
+  try {
+    const [linhas] = await pool.query(
+      `SELECT aberto, aberto_em, encerrado_em
+       FROM periodo_conselho
+       WHERE id = 1`,
+    );
+
+    if (linhas.length === 0) {
+      return res.status(500).json({
+        erro: "O período de conselho não foi inicializado no banco.",
+      });
+    }
+
+    return res.json(linhas[0]);
+  } catch (erro) {
+    console.error(erro);
+    return res.status(500).json({
+      erro: "Erro ao consultar o período de conselho.",
+    });
+  }
+}
+
+async function alterarPeriodoConselho(req, res) {
+  const aberto = req.body?.aberto;
+
+  if (typeof aberto !== "boolean") {
+    return res.status(400).json({
+      erro: "Informe aberto como true ou false.",
+    });
+  }
+
+  try {
+    const [resultado] = aberto
+      ? await pool.query(
+          `UPDATE periodo_conselho
+           SET aberto = 1,
+               aberto_por = ?,
+               aberto_em = NOW(),
+               encerrado_em = NULL
+           WHERE id = 1`,
+          [req.usuario.id],
+        )
+      : await pool.query(
+          `UPDATE periodo_conselho
+           SET aberto = 0,
+               encerrado_em = NOW()
+           WHERE id = 1`,
+        );
+
+    if (resultado.affectedRows === 0) {
+      return res.status(404).json({
+        erro: "O registro do período não existe no banco.",
+      });
+    }
+
+    return res.json({
+      mensagem: aberto
+        ? "Período de conselho aberto."
+        : "Período de conselho encerrado.",
+      aberto,
+    });
+  } catch (erro) {
+    console.error(erro);
+    return res.status(500).json({
+      erro: "Erro ao alterar o período de conselho.",
+    });
+  }
+}
+
+
+module.exports = {cadastrar,listar,buscarPerfil,atualizarPerfil,listarConselhos,obterConselho,decidirConselho,reabrirDisciplina,listarFechamentos,excluirFechamento, obterPeriodoConselho, alterarPeriodoConselho,};

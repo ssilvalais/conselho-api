@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 
-const { preCadastrar, ativar, listar, listarPorTurma, buscarPorId, atualizar, remover, listarMinhasDisciplinas, obterMeuDesempenho, solicitarConselho, cancelarConselho } = require("../controllers/alunoController");
+const { preCadastrar, ativar, listar, listarPorTurma, buscarPorId, atualizar, remover, listarMinhasDisciplinas, obterMeuDesempenho, solicitarConselho, cancelarConselho, obterMeuPerfil, atualizarMeuTelefone } = require("../controllers/alunoController");
 
 const { autenticar, somenteCoordenador, somenteProfessor, somenteAluno, } = require("../middlewares/auth");
 
@@ -23,6 +23,15 @@ router.get("/minhas-disciplinas", autenticar, somenteAluno, listarMinhasDiscipli
 router.get("/minhas-disciplinas/:disciplinaId/desempenho", autenticar, somenteAluno, obterMeuDesempenho,);
 
 router.delete("/minhas-disciplinas/:disciplinaId/solicitar-conselho",autenticar,somenteAluno,cancelarConselho,);
+
+router.get("/perfil", autenticar, somenteAluno, obterMeuPerfil);
+
+router.put(
+  "/perfil/telefone",
+  autenticar,
+  somenteAluno,
+  atualizarMeuTelefone,
+);
 
 // GET /api/alunos/:id
 router.get("/:id", autenticar, buscarPorId);
